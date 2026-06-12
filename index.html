@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NyuKirakó - Fa Kiadás</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #f3f4f6; touch-action: none; }
+        svg { width: 100vw; height: 100vh; display: block; }
+        .piece { 
+            cursor: grab; 
+            filter: drop-shadow(0px 4px 4px rgba(0,0,0,0.2)); 
+            will-change: transform;
+            transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+        }
+        .piece:active { cursor: grabbing; filter: drop-shadow(0px 8px 8px rgba(0,0,0,0.4)); }
+        .piece path { stroke: #374151; stroke-width: 2; stroke-linejoin: round; transition: stroke 0.3s, stroke-width 0.3s; }
+        .piece:hover path { stroke-width: 3; stroke: #111827; }
+        
+        #canvas { cursor: grab; }
+        #canvas.panning { cursor: grabbing; }
+
+        #ui-panel {
+            position: absolute; top: 1rem; left: 1rem; bottom: 1rem;
+            background: white; padding: 1.2rem; border-radius: 0.5rem;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+            user-select: none;
+            width: 420px;
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .spawner-grid-single { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; }
+        .spawner-grid-double { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; }
+        .spawner-grid-triple { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; }
+        .spawner-grid-quad   { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem; }
+
+        .spawn-btn {
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            padding: 0.5rem; background: #f9fafb; border-radius: 0.5rem; border: 1px solid #e5e7eb;
+            cursor: pointer; transition: all 0.2s; text-align: center; position: relative;
+        }
+        .spawn-btn:hover { background: #e5e7eb; }
+        .spawn-btn svg { overflow: visible; display: block; margin: 0 auto; }
+        
+        /* ÚJ: Színválasztó Overlay a gombon */
+        .color-overlay {
+            position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 0.5rem;
+            display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px;
+            opacity: 0; pointer-events: none; transition: opacity 0.2s;
+            z-index: 10;
+        }
+        .spawn-btn.active .color-overlay {
+            opacity: 1; pointer-events: auto;
+        }
+        .wood-color {
+            width: 24px; height: 24px; border-radius: 50%; border: 1px solid #4b5563;
+            box-shadow: inset 0 2px 4px rgba(0,0,0,0.2); cursor: pointer;
+            transition: transform 0.1s;
+        }
+        .wood-color:hover { transform: scale(1.1); }
+        .wood-color:active { transform: scale(0.95); }
+
+        /* ÚJ: Értesítés (Toast) a mentéshez */
+        .toast {
+            position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+            background: #1f2937; color: white; padding: 0.5rem 1rem; border-radius: 0.5rem;
+            font-size: 0.875rem; box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            opacity: 0; pointer-events: none; transition: opacity 0.3s; z-index: 50;
+        }
+        .toast.show { opacity: 1; }
+
+        .scrollable-content::-webkit-scrollbar { width: 6px; }
+        .scrollable-content::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 4px; }
+        .scrollable-content::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        .scrollable-content::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-panel">
+        <h1 class="text-xl font-bold mb-4 text-gray-800 shrink-0">NyuKirakó</h1>
+        <p class="text-sm text-gray-600 mb-4 bg-blue-50 p-2 rounded border border-blue-100 shrink-0">
+            <b>Anyagválasztás:</b> Kattints egy elemre a menüben!<br>
+            <b>Üres háttér húzása:</b> Asztal mozgatása<br>
+            <b>Elem húzása:</b> Mozgatás <i>(ide húzva: törlés)</i><br>
+            <b>Bal klikk:</b> Forgatás<br>
+            <b>Görgő / Jobb klikk:</b> Tükrözés
+        </p>
+        
+        <div class="flex-1 overflow-y-auto scrollable-content pr-2 flex flex-col">
+            <h2 class="text-sm font-semibold mb-2 text-gray-700 shrink-0 mt-1">Szimpla elemek:</h2>
+            <div id="spawner-single" class="spawner-grid-single mb-4 shrink-0"></div>
+            
+            <h2 class="text-sm font-semibold mb-2 text-gray-700 shrink-0 border-t pt-2">Dupla elemek:</h2>
+            <div id="spawner-double" class="spawner-grid-double mb-4 shrink-0"></div>
+            
+            <h2 class="text-sm font-semibold mb-2 text-gray-700 shrink-0 border-t pt-2">Hármas elemek:</h2>
+            <div id="spawner-triple-container" class="spawner-grid-triple mb-4 shrink-0"></div>
+
+            <h2 class="text-sm font-semibold mb-2 text-gray-700 shrink-0 border-t pt-2 text-purple-700">+1 Négyes:</h2>
+            <div id="spawner-quad" class="spawner-grid-quad pb-4 shrink-0"></div>
+        </div>
+
+        <div class="mt-4 pt-4 border-t border-gray-200 shrink-0 flex justify-between items-center flex-wrap gap-2">
+            <label class="flex items-center text-sm font-medium cursor-pointer text-gray-700">
+                <input type="checkbox" id="grid-toggle" checked class="mr-2 rounded text-blue-600">
+                Rács
+            </label>
+            <div class="flex gap-2">
+                <button id="save-img-btn" class="text-sm px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700 font-medium transition shadow-sm">Mentés Képként</button>
+                <button id="clear-btn" class="text-sm px-2 py-1 text-red-600 hover:text-red-800 font-medium">Törlés</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast" class="toast"></div>
+
+    <svg id="canvas">
+        <g id="viewport">
+            <g id="grid-layer"></g>
+            <g id="pieces-layer"></g>
+        </g>
+    </svg>
+
+    <script>
+        // --- 1. MATEMATIKAI ALAPOK ÉS KONSTANSOK ---
+        const S = 100; 
+        const H = S * Math.sqrt(3) / 2; 
+        const R_OUT = S / Math.sqrt(3); 
+        
+        // --- ÚJ: Fa textúrák (Színek) definiálása ---
+        const WOOD_COLORS = [
+            { name: 'Bézs / Világos', val: '#D2B48C' },
+            { name: 'Meleg Barna', val: '#CD853F' },
+            { name: 'Egyiptomi Vöröses', val: '#A0522D' },
+            { name: 'Sötét Barna', val: '#5C4033' }
+        ];
+
+        // A menüben lévő alapértelmezett szín (Bézs)
+        const DEFAULT_MENU_COLOR = '#D2B48C';
+
+        const PIECE_TYPES = {
+            's_000': { type: 'single', edges: [0, 0, 0] },
+            's_111': { type: 'single', edges: [1, 1, 1] },
+            's_110': { type: 'single', edges: [1, 1, 0] },
+            's_100': { type: 'single', edges: [1, 0, 0] },
+            
+            'd_0000': { type: 'double', edges: [0, 0, 0, 0] },
+            'd_1111': { type: 'double', edges: [1, 1, 1, 1] },
+            'd_1000': { type: 'double', edges: [1, 0, 0, 0] },
+            'd_1110': { type: 'double', edges: [1, 1, 1, 0] },
+            'd_1100': { type: 'double', edges: [1, 1, 0, 0] },
+            'd_1001': { type: 'double', edges: [1, 0, 0, 1] },
+            'd_1010': { type: 'double', edges: [1, 0, 1, 0] },
+            
+            // JAVÍTOTT (Stabil) Négyes
+            'q_egypt': { type: 'quad', edges: [0, 1, 0, 1, 0, 1] }
+        };
+
+        // --- MATEMATIKAI GENERÁTOR: A 20 DARAB TRIAMANT ---
+        for (let i = 0; i < 32; i++) {
+            let edges = [ (i >> 4) & 1, (i >> 3) & 1, (i >> 2) & 1, (i >> 1) & 1, i & 1 ];
+            let mirrorEdges = [edges[0], edges[4], edges[3], edges[2], edges[1]];
+            let mirrorI = (mirrorEdges[0]<<4) | (mirrorEdges[1]<<3) | (mirrorEdges[2]<<2) | (mirrorEdges[3]<<1) | mirrorEdges[4];
+
+            if (i <= mirrorI) {
+                PIECE_TYPES['t_' + i] = { type: 'triple', edges: edges };
+            }
+        }
+
+        // --- ÉL-TÉRKÉP (Edge Mapping az ütközésvizsgálathoz) ---
+        const EDGE_MAPS = {
+            'single': { 0: { 270: 0, 30: 1, 150: 2 } },
+            'double': {
+                0: { 30: 1, 150: 2 },        
+                1: { 330: 0, 210: 3 }        
+            },
+            'triple': {
+                0: { 270: 0 },          
+                1: { 330: 1, 90: 2 },   
+                2: { 90: 3, 210: 4 }    
+            },
+            'quad': {
+                0: { 30: 1 },
+                1: { 330: 0, 210: 5 },
+                2: { 90: 2 },
+                3: { 150: 3, 270: 4 }
+            },
+            'quad_flipped': {
+                0: { 150: 4 },
+                1: { 330: 0, 210: 5 },
+                2: { 90: 3 },
+                3: { 270: 1, 30: 2 }
+            }
+        };
+
+        const canvas = document.getElementById('canvas');
+        const viewport = document.getElementById('viewport');
+        const piecesLayer = document.getElementById('pieces-layer');
+        const gridLayer = document.getElementById('grid-layer');
+        
+        let activePiece = null;
+        let startState = null;
+        let startPt = { x: 0, y: 0 };
+        let offset = { x: 0, y: 0 };
+        let isDragging = false;
+        let dragMoved = false;
+
+        let pan = { x: 0, y: 0 };
+        let isPanning = false;
+        let panStart = { x: 0, y: 0 };
+        let lastGridCol = null;
+        let lastGridRow = null;
+
+        function drawGrid() {
+            const startCol = Math.floor(-pan.x / S) - 2;
+            const endCol = startCol + Math.ceil(window.innerWidth / S) + 4;
+            const startRow = Math.floor(-pan.y / H) - 2;
+            const endRow = startRow + Math.ceil(window.innerHeight / H) + 4;
+
+            if (lastGridCol === startCol && lastGridRow === startRow) return;
+            lastGridCol = startCol;
+            lastGridRow = startRow;
+
+            gridLayer.innerHTML = '';
+            for (let r = startRow; r < endRow; r++) {
+                for (let c = startCol; c < endCol; c++) {
+                    let cyDown = r * H + H / 3;
+                    let cxDown = c * S + (Math.abs(r % 2) === 1 ? 0 : S / 2);
+                    drawGridMarker(cxDown, cyDown, false);
+
+                    let cyUp = r * H + 2 * H / 3;
+                    let cxUp = c * S + (Math.abs(r % 2) === 1 ? S / 2 : 0);
+                    drawGridMarker(cxUp, cyUp, true);
+                }
+            }
+        }
+
+        function drawGridMarker(x, y, isUp) {
+            const marker = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+            const m = 3;
+            if (isUp) marker.setAttribute('points', `${x},${y-m} ${x-m},${y+m} ${x+m},${y+m}`);
+            else marker.setAttribute('points', `${x},${y+m} ${x-m},${y-m} ${x+m},${y-m}`);
+            marker.setAttribute('fill', '#cbd5e1');
+            gridLayer.appendChild(marker);
+        }
+
+        // --- ÚTVONALAK (PATH) GENERÁLÁSA ---
+        function generateSinglePath(edges) {
+            const v1 = { x: -S / 2, y: -H / 3 }, v2 = { x: S / 2, y: -H / 3 }, v3 = { x: 0, y: 2 * H / 3 };
+            return `M ${v1.x} ${v1.y} A ${S} ${S} 0 0 ${edges[0]} ${v2.x} ${v2.y} A ${S} ${S} 0 0 ${edges[1]} ${v3.x} ${v3.y} A ${S} ${S} 0 0 ${edges[2]} ${v1.x} ${v1.y} Z`;
+        }
+
+        function generateDoublePath(edges) {
+            const vTop = { x: 0, y: -4 * H / 3 }, vRight = { x: S / 2, y: -H / 3 }, vBot = { x: 0, y: 2 * H / 3 }, vLeft = { x: -S / 2, y: -H / 3 };
+            return `M ${vTop.x} ${vTop.y} A ${S} ${S} 0 0 ${edges[0]} ${vRight.x} ${vRight.y} A ${S} ${S} 0 0 ${edges[1]} ${vBot.x} ${vBot.y} A ${S} ${S} 0 0 ${edges[2]} ${vLeft.x} ${vLeft.y} A ${S} ${S} 0 0 ${edges[3]} ${vTop.x} ${vTop.y} Z`;
+        }
+
+        function generateTriplePath(edges) {
+            const v1 = { x: -S / 2, y: -H / 3 };
+            const v2 = { x: S / 2, y: -H / 3 };
+            const v3 = { x: S, y: 2 * H / 3 };
+            const v4 = { x: 0, y: 2 * H / 3 };
+            const v5 = { x: -S, y: 2 * H / 3 };
+            return `M ${v1.x} ${v1.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[0]} ${v2.x} ${v2.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[1]} ${v3.x} ${v3.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[2]} ${v4.x} ${v4.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[3]} ${v5.x} ${v5.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[4]} ${v1.x} ${v1.y} Z`;
+        }
+
+        function generateQuadPath(edges) {
+            const v1 = {x: 0, y: -4*H/3};
+            const v2 = {x: S/2, y: -H/3};
+            const v3 = {x: 0, y: 2*H/3};
+            const v4 = {x: -S, y: 2*H/3};
+            const v5 = {x: -3*S/2, y: -H/3};
+            const v6 = {x: -S/2, y: -H/3}; 
+            return `M ${v1.x} ${v1.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[0]} ${v2.x} ${v2.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[1]} ${v3.x} ${v3.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[2]} ${v4.x} ${v4.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[3]} ${v5.x} ${v5.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[4]} ${v6.x} ${v6.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[5]} ${v1.x} ${v1.y} Z`;
+        }
+
+        function generateQuadFlippedPath(edges) {
+            const v1 = {x: 0, y: -4*H/3};
+            const v2 = {x: S/2, y: -H/3}; 
+            const v3 = {x: 3*S/2, y: -H/3};
+            const v4 = {x: S, y: 2*H/3};
+            const v5 = {x: 0, y: 2*H/3};
+            const v6 = {x: -S/2, y: -H/3};
+            return `M ${v1.x} ${v1.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[0]} ${v2.x} ${v2.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[1]} ${v3.x} ${v3.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[2]} ${v4.x} ${v4.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[3]} ${v5.x} ${v5.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[4]} ${v6.x} ${v6.y} ` +
+                   `A ${S} ${S} 0 0 ${edges[5]} ${v1.x} ${v1.y} Z`;
+        }
+
+        function getNearestCenter(x, y, isUp) {
+            let bestX = x, bestY = y, minDist = Infinity;
+            let roughR = Math.round(y / H), roughC = Math.round(x / S);
+            for(let r = roughR - 2; r <= roughR + 2; r++) {
+                for(let c = roughC - 2; c <= roughC + 2; c++) {
+                    let cx, cy;
+                    if (!isUp) { cy = r * H + H / 3; cx = c * S + (Math.abs(r % 2) === 1 ? 0 : S / 2); } 
+                    else { cy = r * H + 2 * H / 3; cx = c * S + (Math.abs(r % 2) === 1 ? S / 2 : 0); }
+                    let dist = (x - cx)**2 + (y - cy)**2;
+                    if(dist < minDist) { minDist = dist; bestX = cx; bestY = cy; }
+                }
+            }
+            return {x: bestX, y: bestY};
+        }
+
+        function rotatePt(px, py, angleDeg) {
+            let rad = angleDeg * Math.PI / 180;
+            return {
+                x: px * Math.cos(rad) - py * Math.sin(rad),
+                y: px * Math.sin(rad) + py * Math.cos(rad)
+            };
+        }
+
+        function getOccupiedCells(piece) {
+            let x = parseFloat(piece.dataset.x), y = parseFloat(piece.dataset.y);
+            let angle = parseInt(piece.dataset.angle);
+            let type = PIECE_TYPES[piece.dataset.type].type;
+            let isFlipped = piece.dataset.flipped === 'true';
+            
+            let isUp1 = (angle % 120 !== 0);
+            let cells = [ {x: x, y: y, isUp: isUp1, id: 0} ];
+            
+            if (type === 'double') {
+                let pt = rotatePt(0, -2*H/3, angle);
+                cells.push({ x: x + pt.x, y: y + pt.y, isUp: !isUp1, id: 1 });
+            }
+            else if (type === 'triple') {
+                let c1 = rotatePt(S/2, H/3, angle);
+                let c2 = rotatePt(-S/2, H/3, angle);
+                cells.push({ x: x + c1.x, y: y + c1.y, isUp: !isUp1, id: 1 });
+                cells.push({ x: x + c2.x, y: y + c2.y, isUp: !isUp1, id: 2 });
+            }
+            else if (type === 'quad') {
+                let c1 = rotatePt(0, -2*H/3, angle);
+                let c2 = isFlipped ? rotatePt(S/2, H/3, angle) : rotatePt(-S/2, H/3, angle);
+                let c3 = isFlipped ? rotatePt(S, 0, angle) : rotatePt(-S, 0, angle);
+                
+                cells.push({ x: x + c1.x, y: y + c1.y, isUp: !isUp1, id: 1 });
+                cells.push({ x: x + c2.x, y: y + c2.y, isUp: !isUp1, id: 2 });
+                cells.push({ x: x + c3.x, y: y + c3.y, isUp: isUp1, id: 3 });
+            }
+            return cells;
+        }
+
+        function isValidPlacement(piece) {
+            let pCells = getOccupiedCells(piece);
+            let pEdges = JSON.parse(piece.dataset.currentEdges);
+            let pAngle = parseInt(piece.dataset.angle);
+            let pTypeRaw = PIECE_TYPES[piece.dataset.type].type;
+            let pType = (pTypeRaw === 'quad' && piece.dataset.flipped === 'true') ? 'quad_flipped' : pTypeRaw;
+
+            let allPieces = Array.from(document.querySelectorAll('.piece')).filter(p => p !== piece);
+            
+            for (let other of allPieces) {
+                let oCells = getOccupiedCells(other);
+                let oEdges = JSON.parse(other.dataset.currentEdges);
+                let oAngle = parseInt(other.dataset.angle);
+                let oTypeRaw = PIECE_TYPES[other.dataset.type].type;
+                let oType = (oTypeRaw === 'quad' && other.dataset.flipped === 'true') ? 'quad_flipped' : oTypeRaw;
+
+                for (let c1 of pCells) {
+                    for (let c2 of oCells) {
+                        let dx = c2.x - c1.x, dy = c2.y - c1.y;
+                        let dist = Math.hypot(dx, dy);
+
+                        if (dist < 10) return false; 
+
+                        if (Math.abs(dist - R_OUT) < 10) { 
+                            let angleToOther = Math.atan2(dy, dx) * 180 / Math.PI;
+                            if (angleToOther < 0) angleToOther += 360;
+                            let angleToPiece = (angleToOther + 180) % 360;
+
+                            let pLocalAngle = Math.round(((angleToOther - pAngle + 360) % 360) / 30) * 30;
+                            let oLocalAngle = Math.round(((angleToPiece - oAngle + 360) % 360) / 30) * 30;
+
+                            let pMap = EDGE_MAPS[pType][c1.id];
+                            let oMap = EDGE_MAPS[oType][c2.id];
+
+                            let pEdgeIndex = pMap ? pMap[pLocalAngle] : undefined;
+                            let oEdgeIndex = oMap ? oMap[oLocalAngle] : undefined;
+
+                            if (pEdgeIndex !== undefined && oEdgeIndex !== undefined) {
+                                if (pEdges[pEdgeIndex] + oEdges[oEdgeIndex] !== 1) return false; 
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        function bumpToValid(piece, startX, startY, isUp) {
+            let roughR = Math.round(startY / H), roughC = Math.round(startX / S);
+            let queue = [];
+            
+            for(let r = roughR - 3; r <= roughR + 3; r++) {
+                for(let c = roughC - 3; c <= roughC + 3; c++) {
+                    let cy = isUp ? (r * H + 2 * H / 3) : (r * H + H / 3);
+                    let cx = c * S + (Math.abs(r % 2) === 1 ? (isUp ? S/2 : 0) : (isUp ? 0 : S/2));
+                    queue.push({x: cx, y: cy, dist: Math.hypot(startX - cx, startY - cy)});
+                }
+            }
+            queue.sort((a, b) => a.dist - b.dist);
+
+            for(let pt of queue) {
+                piece.dataset.x = pt.x;
+                piece.dataset.y = pt.y;
+                if(isValidPlacement(piece)) return true;
+            }
+            return false;
+        }
+
+        function flashRed(pathEl) {
+            const oldStroke = pathEl.getAttribute('stroke');
+            pathEl.style.stroke = '#ef4444';
+            setTimeout(() => { pathEl.style.stroke = oldStroke || '#374151'; }, 300);
+        }
+
+        function flipPiece(piece) {
+            let edges = JSON.parse(piece.dataset.currentEdges);
+            let type = PIECE_TYPES[piece.dataset.type].type;
+            let oldEdgesStr = piece.dataset.currentEdges;
+            let wasFlipped = piece.dataset.flipped === 'true';
+            
+            if (type === 'single') edges = [edges[0], edges[2], edges[1]];
+            else if (type === 'double') edges = [edges[3], edges[2], edges[1], edges[0]];
+            else if (type === 'triple') edges = [edges[0], edges[4], edges[3], edges[2], edges[1]];
+            else if (type === 'quad') {
+                piece.dataset.flipped = wasFlipped ? 'false' : 'true';
+                edges = [edges[5], edges[4], edges[3], edges[2], edges[1], edges[0]]; 
+            }
+            
+            piece.dataset.currentEdges = JSON.stringify(edges);
+            const pathEl = piece.querySelector('path');
+            
+            if (type === 'single') pathEl.setAttribute('d', generateSinglePath(edges));
+            else if (type === 'double') pathEl.setAttribute('d', generateDoublePath(edges));
+            else if (type === 'triple') pathEl.setAttribute('d', generateTriplePath(edges));
+            else if (type === 'quad') {
+                pathEl.setAttribute('d', piece.dataset.flipped === 'true' ? generateQuadFlippedPath(edges) : generateQuadPath(edges));
+            }
+            
+            if (!isValidPlacement(piece)) {
+                let isUp = (parseInt(piece.dataset.angle) % 120 !== 0);
+                if (!bumpToValid(piece, parseFloat(piece.dataset.x), parseFloat(piece.dataset.y), isUp)) {
+                    piece.dataset.currentEdges = oldEdgesStr;
+                    piece.dataset.flipped = wasFlipped ? 'true' : 'false';
+                    edges = JSON.parse(oldEdgesStr);
+                    
+                    if (type === 'single') pathEl.setAttribute('d', generateSinglePath(edges));
+                    else if (type === 'double') pathEl.setAttribute('d', generateDoublePath(edges));
+                    else if (type === 'triple') pathEl.setAttribute('d', generateTriplePath(edges));
+                    else pathEl.setAttribute('d', piece.dataset.flipped === 'true' ? generateQuadFlippedPath(edges) : generateQuadPath(edges));
+                    
+                    flashRed(pathEl);
+                } else {
+                    updateTransform(piece);
+                }
+            }
+        }
+
+        // --- ÚJ: A darab létrehozásakor átadjuk a kiválasztott színt ---
+        function createPiece(typeKey, startX, startY, customColor) {
+            const pieceData = PIECE_TYPES[typeKey];
+            const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            group.classList.add('piece');
+            
+            group.dataset.x = startX;
+            group.dataset.y = startY;
+            group.dataset.angle = 0;
+            group.dataset.type = typeKey;
+            group.dataset.flipped = 'false';
+            group.dataset.currentEdges = JSON.stringify(pieceData.edges);
+            
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            if (pieceData.type === 'single') path.setAttribute('d', generateSinglePath(pieceData.edges));
+            else if (pieceData.type === 'double') path.setAttribute('d', generateDoublePath(pieceData.edges));
+            else if (pieceData.type === 'triple') path.setAttribute('d', generateTriplePath(pieceData.edges));
+            else path.setAttribute('d', generateQuadPath(pieceData.edges));
+            
+            // Itt állítjuk be a kiválasztott fa-színt
+            path.setAttribute('fill', customColor);
+            group.appendChild(path);
+            
+            piecesLayer.appendChild(group);
+            updateTransform(group);
+
+            group.addEventListener('pointerdown', startDrag);
+            group.addEventListener('contextmenu', e => e.preventDefault()); 
+            return group;
+        }
+
+        function updateTransform(element) {
+            element.style.transform = `translate(${element.dataset.x}px, ${element.dataset.y}px) rotate(${element.dataset.angle}deg)`;
+            element.style.transformOrigin = '0px 0px';
+        }
+
+        function startDrag(evt) {
+            evt.preventDefault();
+            if (evt.button === 1 || evt.button === 2) {
+                flipPiece(evt.currentTarget);
+                isDragging = false;
+                activePiece = null;
+                return;
+            }
+            if (evt.button !== 0) return;
+
+            activePiece = evt.currentTarget;
+            piecesLayer.appendChild(activePiece); 
+            
+            startPt = getLogicalPosition(evt.clientX, evt.clientY);
+            const cx = parseFloat(activePiece.dataset.x);
+            const cy = parseFloat(activePiece.dataset.y);
+            
+            offset.x = startPt.x - cx;
+            offset.y = startPt.y - cy;
+            startState = { 
+                x: cx, y: cy, angle: parseInt(activePiece.dataset.angle), 
+                edges: activePiece.dataset.currentEdges, flipped: activePiece.dataset.flipped 
+            };
+            
+            isDragging = true;
+            dragMoved = false;
+            activePiece.style.transition = 'none'; 
+        }
+
+        function drag(evt) {
+            if (isPanning) {
+                pan.x = evt.clientX - panStart.x;
+                pan.y = evt.clientY - panStart.y;
+                viewport.setAttribute('transform', `translate(${pan.x}, ${pan.y})`);
+                drawGrid();
+                return;
+            }
+            if (!isDragging || !activePiece) return;
+            
+            const pt = getLogicalPosition(evt.clientX, evt.clientY);
+            if (Math.abs(pt.x - startPt.x) > 3 || Math.abs(pt.y - startPt.y) > 3) dragMoved = true;
+
+            if (dragMoved) {
+                activePiece.dataset.x = pt.x - offset.x;
+                activePiece.dataset.y = pt.y - offset.y;
+                updateTransform(activePiece);
+            }
+        }
+
+        function endDrag(evt) {
+            if (isPanning) {
+                isPanning = false;
+                canvas.classList.remove('panning');
+                return;
+            }
+            if (!activePiece) return;
+
+            const panel = document.getElementById('ui-panel').getBoundingClientRect();
+            if (evt.clientX >= panel.left && evt.clientX <= panel.right && 
+                evt.clientY >= panel.top && evt.clientY <= panel.bottom) {
+                activePiece.remove();
+                isDragging = false;
+                activePiece = null;
+                return;
+            }
+            
+            let angle = parseInt(activePiece.dataset.angle);
+            if (!dragMoved) { 
+                angle = (angle + 60) % 360;
+                activePiece.dataset.angle = angle;
+            }
+            
+            let isUp = (angle % 120 !== 0);
+            let targetX = parseFloat(activePiece.dataset.x);
+            let targetY = parseFloat(activePiece.dataset.y);
+            
+            let snapped = getNearestCenter(targetX, targetY, isUp);
+            activePiece.dataset.x = snapped.x;
+            activePiece.dataset.y = snapped.y;
+            
+            activePiece.style.transition = 'transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)';
+
+            if (!isValidPlacement(activePiece)) {
+                if (!bumpToValid(activePiece, snapped.x, snapped.y, isUp)) {
+                    activePiece.dataset.x = startState.x;
+                    activePiece.dataset.y = startState.y;
+                    activePiece.dataset.angle = startState.angle;
+                    activePiece.dataset.currentEdges = startState.edges;
+                    activePiece.dataset.flipped = startState.flipped;
+                    
+                    const pathEl = activePiece.querySelector('path');
+                    let type = PIECE_TYPES[activePiece.dataset.type].type;
+                    let edges = JSON.parse(startState.edges);
+                    
+                    if (type === 'single') pathEl.setAttribute('d', generateSinglePath(edges));
+                    else if (type === 'double') pathEl.setAttribute('d', generateDoublePath(edges));
+                    else if (type === 'triple') pathEl.setAttribute('d', generateTriplePath(edges));
+                    else pathEl.setAttribute('d', startState.flipped === 'true' ? generateQuadFlippedPath(edges) : generateQuadPath(edges));
+                    
+                    flashRed(pathEl);
+                }
+            }
+            
+            updateTransform(activePiece);
+            isDragging = false;
+            activePiece = null;
+        }
+
+        function getLogicalPosition(clientX, clientY) {
+            return { x: clientX - pan.x, y: clientY - pan.y };
+        }
+
+        // Overlay bezárása, ha a vászonra kattintanak
+        canvas.addEventListener('pointerdown', (evt) => {
+            document.querySelectorAll('.spawn-btn').forEach(b => b.classList.remove('active'));
+            if (evt.target.closest('.piece') || evt.target.closest('#ui-panel')) return;
+            isPanning = true;
+            panStart = { x: evt.clientX - pan.x, y: evt.clientY - pan.y };
+            canvas.classList.add('panning');
+        });
+
+        window.addEventListener('pointermove', drag);
+        window.addEventListener('pointerup', endDrag);
+        window.addEventListener('pointercancel', endDrag);
+        window.addEventListener('resize', () => { lastGridCol = null; drawGrid(); });
+
+        // --- ÚJ: Kép mentése magas minőségben, legkisebb befoglaló téglalappal ---
+        function showToast(msg) {
+            const toast = document.getElementById('toast');
+            toast.innerText = msg;
+            toast.classList.add('show');
+            setTimeout(() => toast.classList.remove('show'), 3000);
+        }
+
+        function exportImage() {
+            const pieces = document.querySelectorAll('.piece');
+            if (pieces.length === 0) {
+                showToast('Nincs mit menteni! Tegyél elemeket az asztalra.');
+                return;
+            }
+
+            showToast('Kép generálása...');
+
+            // 1. Határoló doboz számítása a képernyőn (DOM) lévő pozíciók alapján
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            pieces.forEach(p => {
+                const rect = p.getBoundingClientRect();
+                minX = Math.min(minX, rect.left);
+                maxX = Math.max(maxX, rect.right);
+                minY = Math.min(minY, rect.top);
+                maxY = Math.max(maxY, rect.bottom);
+            });
+            
+            // 2. Visszaszámítás a belső (SVG logikai) koordinátákra a 'pan' eltolás miatt
+            const margin = 25; // 25px extra perem, hogy kényelmesen mutasson a kép
+            const logicalMinX = minX - pan.x - margin;
+            const logicalMinY = minY - pan.y - margin;
+            const width = (maxX - minX) + (margin * 2);
+            const height = (maxY - minY) + (margin * 2);
+
+            // 3. Új, "láthatatlan" SVG létrehozása kizárólag a mentéshez
+            const exportSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            exportSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+            exportSvg.setAttribute('viewBox', `${logicalMinX} ${logicalMinY} ${width} ${height}`);
+            
+            // Szorzó a tűéles képminőségért (3x felbontás)
+            const scale = 3;
+            exportSvg.setAttribute('width', width * scale);
+            exportSvg.setAttribute('height', height * scale);
+
+            // Stílusok másolása (hogy a vonalvastagság és az árnyék vizuálisan megmaradjon)
+            const style = document.createElement('style');
+            style.innerHTML = `
+                .piece path { stroke: #374151; stroke-width: 2; stroke-linejoin: round; }
+            `;
+            exportSvg.appendChild(style);
+
+            // Csak a fadarabokat másoljuk le (a rácsot szándékosan kihagyjuk!)
+            const piecesLayerClone = document.getElementById('pieces-layer').cloneNode(true);
+            exportSvg.appendChild(piecesLayerClone);
+
+            // 4. Rajzolás egy Canvas-ra a képkészítéshez
+            const svgData = new XMLSerializer().serializeToString(exportSvg);
+            const svgBlob = new Blob([svgData], {type: 'image/svg+xml;charset=utf-8'});
+            const DOMURL = window.URL || window.webkitURL || window;
+            const url = DOMURL.createObjectURL(svgBlob);
+
+            const img = new Image();
+            img.onload = function() {
+                const canvas = document.createElement('canvas');
+                canvas.width = width * scale;
+                canvas.height = height * scale;
+                const ctx = canvas.getContext('2d');
+                
+                // Háttérszín beállítása (ugyanaz a szép törtfehér)
+                ctx.fillStyle = '#f3f4f6';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                // SVG kirajzolása a vászonra
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                DOMURL.revokeObjectURL(url);
+
+                // Letöltés indítása PNG formátumban
+                const imgURI = canvas.toDataURL('image/png').replace('image/png', 'image/octet-stream');
+                const a = document.createElement('a');
+                a.setAttribute('download', 'NyuKirako_Alkotas.png');
+                a.setAttribute('href', imgURI);
+                a.setAttribute('target', '_blank');
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                
+                showToast('Kép sikeresen letöltve!');
+            };
+            img.src = url;
+        }
+
+        // --- 6. UI ÉS INICIALIZÁLÁS (Színválasztó beépítése) ---
+        function initUI() {
+            const containerS = document.getElementById('spawner-single');
+            const containerD = document.getElementById('spawner-double');
+            const containerT = document.getElementById('spawner-triple-container'); 
+            const containerQ = document.getElementById('spawner-quad'); 
+            
+            const triamantsByConvex = {5:[], 4:[], 3:[], 2:[], 1:[], 0:[]};
+
+            for (const [key, data] of Object.entries(PIECE_TYPES)) {
+                if (data.type === 'triple') {
+                    const convexCount = data.edges.reduce((sum, val) => sum + val, 0);
+                    triamantsByConvex[convexCount].push({key, data});
+                } else if (data.type === 'quad') {
+                    createUIButton(key, data, containerQ);
+                } else {
+                    createUIButton(key, data, data.type === 'single' ? containerS : containerD);
+                }
+            }
+
+            [5, 4, 3, 2, 1, 0].forEach(count => {
+                const group = triamantsByConvex[count];
+                group.forEach(item => {
+                    createUIButton(item.key, item.data, containerT);
+                });
+            });
+
+            document.getElementById('grid-toggle').addEventListener('change', (e) => {
+                gridLayer.style.display = e.target.checked ? 'block' : 'none';
+            });
+            
+            document.getElementById('clear-btn').addEventListener('click', () => {
+                piecesLayer.innerHTML = '';
+            });
+
+            // ÚJ: Kép mentése gomb eseményének bekötése
+            document.getElementById('save-img-btn').addEventListener('click', exportImage);
+        }
+
+        function createUIButton(key, data, container) {
+            const btn = document.createElement('div');
+            btn.className = 'spawn-btn';
+            
+            let vb = "-70 -70 140 140";
+            let pathStr = "";
+            let scale = 0.35; 
+            let svgW = 0, svgH = 0;
+            
+            if (data.type === 'single') {
+                pathStr = generateSinglePath(data.edges);
+                svgW = 140 * scale; svgH = 140 * scale;
+            } else if (data.type === 'double') {
+                vb = "-70 -130 140 220";
+                pathStr = generateDoublePath(data.edges);
+                svgW = 140 * scale; svgH = 220 * scale;
+            } else if (data.type === 'triple') {
+                vb = "-120 -50 240 150"; 
+                pathStr = generateTriplePath(data.edges);
+                svgW = 240 * scale; svgH = 150 * scale;
+            } else if (data.type === 'quad') {
+                vb = "-180 -150 360 250"; 
+                pathStr = generateQuadPath(data.edges);
+                svgW = 360 * scale; svgH = 250 * scale;
+            }
+            
+            // A gombokon minden forma "Bézs" színben jelenik meg alapértelmezetten
+            btn.innerHTML = `<svg viewBox="${vb}" style="width: ${svgW}px; height: ${svgH}px;"><path d="${pathStr}" fill="${DEFAULT_MENU_COLOR}" stroke="#374151" stroke-width="4"></path></svg>`;
+            
+            // ÚJ: Színválasztó Overlay generálása a gombon belül
+            const overlay = document.createElement('div');
+            overlay.className = 'color-overlay';
+            WOOD_COLORS.forEach(c => {
+                const opt = document.createElement('div');
+                opt.className = 'wood-color';
+                opt.style.backgroundColor = c.val;
+                opt.title = c.name;
+                
+                opt.addEventListener('click', (e) => {
+                    e.stopPropagation(); // Ne nyissa újra a menüt
+                    btn.classList.remove('active'); // Bezárja az overlay-t
+                    
+                    const logicalCx = (window.innerWidth / 2 + 150) - pan.x;
+                    const logicalCy = (window.innerHeight / 2) - pan.y;
+                    let isUp = false;
+                    let snapped = getNearestCenter(logicalCx, logicalCy, isUp);
+                    
+                    // Létrehozás a KIVÁLASZTOTT SZÍNNEL
+                    let newPiece = createPiece(key, snapped.x, snapped.y, c.val);
+                    
+                    if(!isValidPlacement(newPiece)) {
+                        bumpToValid(newPiece, logicalCx, logicalCy, isUp);
+                    }
+                    updateTransform(newPiece);
+                });
+                overlay.appendChild(opt);
+            });
+            btn.appendChild(overlay);
+            
+            // Gombra kattintás megjeleníti a palettát
+            btn.addEventListener('click', (e) => {
+                // Először bezárjuk a többit
+                document.querySelectorAll('.spawn-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+            });
+            
+            container.appendChild(btn);
+        }
+
+        drawGrid();
+        initUI();
+        
+    </script>
+</body>
+</html>
